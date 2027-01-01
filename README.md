@@ -52,6 +52,17 @@ Implementacion minima de un modelo GPT entrenable desde cero.
 El entrenamiento usa CPU por defecto si no hay GPU. Se puede reducir el uso
 de memoria con `--n-embd`, `--n-layer`, `--block-size` y `--batch-size`.
 
+## Reanudar entrenamiento
+
+Para continuar desde `checkpoints/model.pt`:
+
+```bash
+./.venv/bin/python model/train.py --train-model --resume --steps 500
+```
+
+El comando anterior suma 500 pasos al checkpoint existente y guarda
+`optimizer_state`, pesos, configuración y número de pasos completados.
+
 ## Notebook de Colab
 
 [AIPY_V1_Colab.ipynb](AIPY_V1_Colab.ipynb) contiene el flujo completo:

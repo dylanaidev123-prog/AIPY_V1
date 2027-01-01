@@ -116,31 +116,85 @@ def train_model(
     n_layer=6,
     n_head=8,
     learning_rate=3e-4,
+    resume=False,
+    resume_from=None,
+    save_every=100,
 ):
     tokenizer = load_tokenizer()
     dataset = load_training_dataset("train")
 
-    config = GPTConfig(
-        vocab_size=tokenizer.get_vocab_size(),
-        block_size=block_size,
-        n_embd=n_embd,
-        n_layer=n_layer,
-        n_head=n_head,
-        dropout=0.1,
-    )
     device = torch.device(
         "cuda" if torch.cuda.is_available()
         else "mps" if torch.backends.mps.is_available()
         else "cpu"
     )
+
+    checkpoint_path = Path(
+        resume_from
+        if resume_from is not None
+        else CHECKPOINT_DIR / "model.pt"
+    )
+    checkpoint = None
+    if resume or resume_from is not None:
+        if not checkpoint_path.exists():
+            raise FileNotFoundError(
+                f"No existe el checkpoint: {checkpoint_path}"
+            )
+        checkpoint = torch.load(checkpoint_path, map_location="cpu")
+
+    if checkpoint is not None:
+        config = GPTConfig(**checkpoint["config"])
+    else:
+        config = GPTConfig(
+            vocab_size=tokenizer.get_vocab_size(),
+            block_size=block_size,
+            n_embd=n_embd,
+            n_layer=n_layer,
+            n_head=n_head,
+            dropout=0.1,
+        )
+
     model = TinyGPT(config).to(device)
+    if checkpoint is not None:
+        model.load_state_dict(checkpoint["model_state"])
+
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=learning_rate,
         weight_decay=0.1,
     )
+    if checkpoint is not None and checkpoint.get("optimizer_state") is not None:
+        optimizer.load_state_dict(checkpoint["optimizer_state"])
 
-    rng = random.Random(42)
+    rng = random.Random(
+        checkpoint["rng_state"]["seed"]
+        if checkpoint is not None and checkpoint.get("rng_state")
+        else 42
+    )
+    completed_steps = (
+        checkpoint.get("completed_steps", 0)
+        if checkpoint is not None
+        else 0
+    )
+    if checkpoint is not None:
+        print(
+            f"Reanudando desde {checkpoint_path} "
+            f"(paso total guardado: {completed_steps})"
+        )
+
+    def save_checkpoint():
+        CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+        torch.save(
+            {
+                "model_state": model.state_dict(),
+                "optimizer_state": optimizer.state_dict(),
+                "config": vars(config),
+                "completed_steps": completed_steps,
+                "rng_state": {"seed": 42},
+            },
+            CHECKPOINT_DIR / "model.pt",
+        )
+
     model.train()
     for step in range(1, steps + 1):
         input_ids, target_ids = make_batch(
@@ -158,19 +212,16 @@ def train_model(
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
+        completed_steps += 1
 
         if step == 1 or step % 10 == 0 or step == steps:
             print(f"step {step}/{steps} loss {loss.item():.4f}")
 
-    CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
-    checkpoint_path = CHECKPOINT_DIR / "model.pt"
-    torch.save(
-        {
-            "model_state": model.state_dict(),
-            "config": vars(config),
-        },
-        checkpoint_path,
-    )
+        if save_every > 0 and completed_steps % save_every == 0:
+            save_checkpoint()
+            print(f"Checkpoint guardado en: {CHECKPOINT_DIR / 'model.pt'}")
+
+    save_checkpoint()
     print(f"Modelo guardado en: {checkpoint_path}")
     return model, tokenizer, device
 
@@ -231,6 +282,23 @@ def parse_args():
     parser.add_argument("--n-layer", type=int, default=6)
     parser.add_argument("--n-head", type=int, default=8)
     parser.add_argument("--learning-rate", type=float, default=3e-4)
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Continua desde checkpoints/model.pt.",
+    )
+    parser.add_argument(
+        "--resume-from",
+        type=str,
+        default=None,
+        help="Ruta alternativa de un checkpoint para continuar.",
+    )
+    parser.add_argument(
+        "--save-every",
+        type=int,
+        default=100,
+        help="Guarda checkpoints/model.pt cada N pasos nuevos.",
+    )
     parser.add_argument("--max-new-tokens", type=int, default=100)
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--top-k", type=int, default=50)
@@ -250,6 +318,9 @@ def main():
             n_layer=args.n_layer,
             n_head=args.n_head,
             learning_rate=args.learning_rate,
+            resume=args.resume,
+            resume_from=args.resume_from,
+            save_every=args.save_every,
         )
     if args.generate is not None:
         generate_text(
